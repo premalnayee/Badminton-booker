@@ -2,7 +2,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const util = require("node:util");
 
-const DEFAULT_COMPACTION_INTERVAL_MS = 30_000;
+const DEFAULT_COMPACTION_INTERVAL_MS = 900_000;
 
 function createLogger({
   logFile = process.env.LOG_FILE || path.join("logs", "app.log"),
