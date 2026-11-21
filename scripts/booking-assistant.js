@@ -120,6 +120,37 @@ async function signInToPortal(page, terminal, credentials) {
   }
 }
 
+function isLoginPageUrl(url) {
+  try {
+    return new URL(url).pathname.endsWith("/account/login");
+  } catch {
+    return false;
+  }
+}
+
+async function ensureSignedIn(page, terminal, credentials) {
+  await page.goto(BOOKING_CENTRE_URL, { waitUntil: "domcontentloaded", timeout: 15_000 });
+  if (!isLoginPageUrl(page.url())) {
+    return;
+  }
+  await signInToPortal(page, terminal, credentials);
+}
+
+async function withSessionRecovery(page, terminal, credentials, action, ...args) {
+  try {
+    return await action(...args);
+  } catch (error) {
+    const message = String(error?.message ?? error ?? "");
+    const shouldRecover = /logged in|account\/login|401|403|sign in again|non-JSON timetable response/i.test(message);
+    if (!shouldRecover) {
+      throw error;
+    }
+
+    await ensureSignedIn(page, terminal, credentials);
+    return action(...args);
+  }
+}
+
 async function readState() {
   try {
     const state = JSON.parse(await fs.readFile(STATE_FILE, "utf8"));
@@ -251,7 +282,7 @@ async function addToBasket(page, request) {
   }, query);
 }
 
-async function monitorAndAdd(page, requestedTargets, maxBookings, state) {
+async function monitorAndAdd(page, requestedTargets, maxBookings, state, terminal, portalCredentials) {
   const activeTargets = requestedTargets.filter((target) => isTargetBookable(target));
   if (!activeTargets.length) {
     return { added: 0, waiting: true };
@@ -268,7 +299,15 @@ async function monitorAndAdd(page, requestedTargets, maxBookings, state) {
       );
     }
     if (targetState.added >= maxBookings) continue;
-    const rows = await fetchTimetable(page, target.date, target.date);
+    const rows = await withSessionRecovery(
+      page,
+      terminal,
+      portalCredentials,
+      fetchTimetable,
+      page,
+      target.date,
+      target.date,
+    );
 
     let addedThisRun = 0;
     while (targetState.added < maxBookings) {
@@ -279,7 +318,15 @@ async function monitorAndAdd(page, requestedTargets, maxBookings, state) {
       let selectedCourt;
 
       if (selectedRow.ResourceLocationSelectionEnabled) {
-        const courtResponse = await fetchResourceChoices(page, currentRows, target);
+        const courtResponse = await withSessionRecovery(
+          page,
+          terminal,
+          portalCredentials,
+          fetchResourceChoices,
+          page,
+          currentRows,
+          target,
+        );
         const courts = getResourceChoices(courtResponse, selectedRow.SlotId).filter(
           (court) => !targetState.usedCourts.includes(String(court.SectorReference)),
         );
@@ -299,7 +346,14 @@ async function monitorAndAdd(page, requestedTargets, maxBookings, state) {
 
       let result;
       try {
-        result = await addToBasket(page, request);
+        result = await withSessionRecovery(
+          page,
+          terminal,
+          portalCredentials,
+          addToBasket,
+          page,
+          request,
+        );
       } catch (error) {
         await writeState(state);
         throw new Error(
@@ -329,7 +383,15 @@ async function monitorAndAdd(page, requestedTargets, maxBookings, state) {
 
       let refreshedRows;
       try {
-        refreshedRows = await fetchTimetable(page, target.date, target.date);
+        refreshedRows = await withSessionRecovery(
+          page,
+          terminal,
+          portalCredentials,
+          fetchTimetable,
+          page,
+          target.date,
+          target.date,
+        );
       } catch (error) {
         logger.warn(
           `One court was added, but availability could not be checked for a second. ${error.message}`,
@@ -392,7 +454,15 @@ async function main() {
     logger.info("Checks run every second. No checkout or payment will be performed.");
 
     while (true) {
-      const result = await monitorAndAdd(page, requestedTargets, maxBookings, state);
+      await ensureSignedIn(page, terminal, portalCredentials);
+      const result = await monitorAndAdd(
+        page,
+        requestedTargets,
+        maxBookings,
+        state,
+        terminal,
+        portalCredentials,
+      );
       if (result.added > 0) {
         await page.goto(BASKET_URL, { waitUntil: "domcontentloaded" });
         logger.info(
