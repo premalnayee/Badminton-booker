@@ -13,6 +13,7 @@ const { createLogger } = require("../src/logger");
 const {
   buildBookingRequest,
   getAvailableRows,
+  getNextLoginTime,
   getRequestedTargets,
   isTargetBookable,
   parseMaxAutoBookings,
@@ -134,6 +135,23 @@ async function ensureSignedIn(page, terminal, credentials) {
     return;
   }
   await signInToPortal(page, terminal, credentials);
+}
+
+async function waitUntilLoginTime(loginTime) {
+  let remaining = loginTime.getTime() - Date.now();
+  if (remaining <= 0) return;
+
+  logger.info(
+    `Waiting to sign in until ${new Intl.DateTimeFormat("en-GB", {
+      timeZone: TIME_ZONE,
+      dateStyle: "medium",
+      timeStyle: "long",
+    }).format(loginTime)} (10 seconds before the booking window opens).`,
+  );
+  while (remaining > 0) {
+    await new Promise((resolve) => setTimeout(resolve, Math.min(remaining, 60_000)));
+    remaining = loginTime.getTime() - Date.now();
+  }
 }
 
 async function withSessionRecovery(page, terminal, credentials, action, ...args) {
@@ -425,6 +443,10 @@ async function main() {
   if (!requestedTargets.length) {
     throw new Error("No upcoming Wednesday or Thursday target dates were found.");
   }
+  const loginTime = getNextLoginTime(requestedTargets);
+  if (!loginTime) {
+    throw new Error("None of the requested booking times are still in the future.");
+  }
 
   const state = await readState();
   const pending = Object.entries(state.targets).find(([, targetState]) => targetState.pending);
@@ -437,6 +459,7 @@ async function main() {
     );
   }
 
+  await waitUntilLoginTime(loginTime);
   await fs.mkdir(PROFILE_DIRECTORY, { recursive: true });
   const browserContext = await chromium.launchPersistentContext(PROFILE_DIRECTORY, {
     headless: false,
@@ -454,7 +477,6 @@ async function main() {
     logger.info("Checks run every second. No checkout or payment will be performed.");
 
     while (true) {
-      await ensureSignedIn(page, terminal, portalCredentials);
       const result = await monitorAndAdd(
         page,
         requestedTargets,

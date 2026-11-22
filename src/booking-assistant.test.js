@@ -5,6 +5,7 @@ const {
   buildBookingRequest,
   formatBookingDate,
   getAvailableRows,
+  getNextLoginTime,
   getRequestedTargets,
   isTargetBookable,
   parseMaxAutoBookings,
@@ -98,6 +99,29 @@ test("target monitoring starts at midnight UK time seven days before booking", (
   assert.equal(isTargetBookable(target, new Date("2026-10-20T23:00:00.000Z")), true);
   assert.equal(isTargetBookable(target, new Date("2026-10-21T00:00:00.000Z")), true);
   assert.equal(isTargetBookable(target, new Date("2026-10-28T18:00:00.000Z")), false);
+});
+
+test("login is scheduled ten seconds before the nearest future booking release", () => {
+  const targets = [
+    { date: "2026-10-28", time: "18:00" },
+    { date: "2026-11-04", time: "18:00" },
+  ];
+
+  assert.equal(
+    getNextLoginTime(targets, new Date("2026-10-20T22:00:00.000Z")).toISOString(),
+    "2026-10-20T22:59:50.000Z",
+  );
+  assert.equal(
+    getNextLoginTime(targets, new Date("2026-10-21T00:00:00.000Z")).toISOString(),
+    "2026-10-21T00:00:00.000Z",
+  );
+  assert.equal(
+    getNextLoginTime(
+      [{ date: "2026-10-20", time: "18:00" }],
+      new Date("2026-10-20T18:00:00.000Z"),
+    ),
+    null,
+  );
 });
 
 test("availability selection includes only matching available courts", () => {

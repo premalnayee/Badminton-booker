@@ -156,11 +156,26 @@ function isTargetBookable(target, now = new Date()) {
   return now >= releaseTime && now < bookingTime;
 }
 
+function getNextLoginTime(targets, now = new Date()) {
+  const nowTime = now.getTime();
+  const nextReleaseTimes = targets
+    .map((target) => ({
+      releaseTime: getUtcFromUkLocal(addDays(target.date, -7), "00:00"),
+      bookingTime: getUtcFromUkLocal(target.date, target.time),
+    }))
+    .filter(({ bookingTime }) => bookingTime.getTime() > nowTime)
+    .map(({ releaseTime }) => Math.max(nowTime, releaseTime.getTime() - 10_000));
+
+  if (!nextReleaseTimes.length) return null;
+  return new Date(Math.min(...nextReleaseTimes));
+}
+
 module.exports = {
   buildBookingRequest,
   getAvailableRows,
   getRequestedTargets,
   isTargetBookable,
+  getNextLoginTime,
   formatBookingDate,
   parseMaxAutoBookings,
   serializeBookingRequest,
