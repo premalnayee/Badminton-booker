@@ -37,13 +37,17 @@ function getRequestedTargets(startDate, requestedDate, requestedTime = "18:00") 
   return [{ date: requestedDate, time: requestedTime }];
 }
 
-function getAvailableRows(rows, target) {
+function getRowsForTarget(rows, target) {
   return rows
     .filter((row) => row.StartTime?.slice(0, 10) === target.date
       && row.StartTime.slice(11, 16) === target.time
-      && Number(row.AvailableSlots) > 0
       && Number.isSafeInteger(Number(row.SlotId)))
     .sort((left, right) => Number(left.SlotId) - Number(right.SlotId));
+}
+
+function getAvailableRows(rows, target) {
+  return getRowsForTarget(rows, target)
+    .filter((row) => Number(row.AvailableSlots) > 0);
 }
 
 function getUkLocalTimestamp(date, time) {
@@ -81,9 +85,10 @@ function formatBookingDate(date) {
 }
 
 function buildBookingRequest(target, rows, selectedRow, selectedCourt) {
+  const targetRows = getRowsForTarget(rows, target);
   const availableRows = getAvailableRows(rows, target);
   const chosenRow = selectedRow || availableRows[0];
-  if (!chosenRow || !availableRows.some((row) => row.SlotId === chosenRow.SlotId)) {
+  if (!chosenRow || !targetRows.some((row) => row.SlotId === chosenRow.SlotId)) {
     throw new Error("No current available court was found for the selected date and time.");
   }
 
@@ -91,8 +96,9 @@ function buildBookingRequest(target, rows, selectedRow, selectedCourt) {
     throw new Error("This slot requires a court selection, but no available court was returned.");
   }
 
+  const bookingRows = availableRows.length ? availableRows : [chosenRow];
   const startTime = getUkLocalTimestamp(target.date, target.time);
-  const availableSlots = availableRows.reduce(
+  const availableSlots = bookingRows.reduce(
     (total, row) => total + Number(row.AvailableSlots),
     0,
   );
@@ -109,7 +115,7 @@ function buildBookingRequest(target, rows, selectedRow, selectedCourt) {
     FacilityName: chosenRow.FacilityName,
     AvailableSlots: availableSlots,
     ResourceLocationSelectionEnabled: Boolean(chosenRow.ResourceLocationSelectionEnabled),
-    Locations: availableRows,
+    Locations: bookingRows,
     AddedToBasket: false,
     Text: `${availableSlots} Slots`,
     SlotId: chosenRow.SlotId,
@@ -173,6 +179,7 @@ function getNextLoginTime(targets, now = new Date()) {
 module.exports = {
   buildBookingRequest,
   getAvailableRows,
+  getRowsForTarget,
   getRequestedTargets,
   isTargetBookable,
   getNextLoginTime,

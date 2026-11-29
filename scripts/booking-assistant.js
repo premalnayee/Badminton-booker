@@ -13,6 +13,7 @@ const { createLogger } = require("../src/logger");
 const {
   buildBookingRequest,
   getAvailableRows,
+  getRowsForTarget,
   getNextLoginTime,
   getRequestedTargets,
   isTargetBookable,
@@ -208,6 +209,7 @@ async function fetchTimetable(page, startDate, endDate) {
 
     const response = await fetch(url, {
       credentials: "same-origin",
+      cache: "no-store",
       headers: { Accept: "application/json" },
     });
     if (!response.ok) {
@@ -307,7 +309,12 @@ async function monitorAndAdd(page, requestedTargets, maxBookings, state, termina
   }
   for (const target of activeTargets) {
     const key = `${target.date}T${target.time}`;
-    const targetState = state.targets[key] || { added: 0, pending: false, usedCourts: [] };
+    const targetState = state.targets[key] || {
+      added: 0,
+      pending: false,
+      usedCourts: [],
+      attemptedWithoutAvailability: false,
+    };
     if (targetState.pending) {
       throw new Error(
         `A previous add for ${formatTarget(target)} has an uncertain result. `
@@ -329,10 +336,21 @@ async function monitorAndAdd(page, requestedTargets, maxBookings, state, termina
 
     let addedThisRun = 0;
     while (targetState.added < maxBookings) {
-      const currentRows = getAvailableRows(rows, target);
-      if (!currentRows.length) break;
+      const availableRows = getAvailableRows(rows, target);
+      const candidateRows = availableRows.length
+        ? availableRows
+        : getRowsForTarget(rows, target)
+          .filter((row) => row.AvailableSlots !== null
+            && row.AvailableSlots !== undefined
+            && row.AvailableSlots !== ""
+            && Number(row.AvailableSlots) === 0);
+      const attemptingWithoutAvailability = availableRows.length === 0;
+      if (!candidateRows.length
+        || (attemptingWithoutAvailability && targetState.attemptedWithoutAvailability)) {
+        break;
+      }
 
-      const selectedRow = currentRows[0];
+      const selectedRow = candidateRows[0];
       let selectedCourt;
 
       if (selectedRow.ResourceLocationSelectionEnabled) {
@@ -342,7 +360,7 @@ async function monitorAndAdd(page, requestedTargets, maxBookings, state, termina
           portalCredentials,
           fetchResourceChoices,
           page,
-          currentRows,
+          candidateRows,
           target,
         );
         const courts = getResourceChoices(courtResponse, selectedRow.SlotId).filter(
@@ -351,13 +369,23 @@ async function monitorAndAdd(page, requestedTargets, maxBookings, state, termina
         selectedCourt = courts[0];
         if (!selectedCourt) {
           if (addedThisRun) return { added: addedThisRun, target };
+          if (attemptingWithoutAvailability) {
+            targetState.attemptedWithoutAvailability = true;
+            state.targets[key] = targetState;
+            await writeState(state);
+            logger.warn(
+              `Hills Road returned no selectable court for ${formatTarget(target)} `
+              + "during the early booking attempt. Waiting for the timetable to report availability.",
+            );
+            return { added: 0, waiting: true };
+          }
           throw new Error(
             `A court is available on ${formatTarget(target)}, but the portal did not return a selectable court.`,
           );
         }
       }
 
-      const request = buildBookingRequest(target, currentRows, selectedRow, selectedCourt);
+      const request = buildBookingRequest(target, candidateRows, selectedRow, selectedCourt);
       targetState.pending = true;
       state.targets[key] = targetState;
       await writeState(state);
@@ -380,8 +408,19 @@ async function monitorAndAdd(page, requestedTargets, maxBookings, state, termina
       }
       if (result?.Success !== true) {
         targetState.pending = false;
+        if (attemptingWithoutAvailability && result?.Success === false) {
+          targetState.attemptedWithoutAvailability = true;
+        }
         state.targets[key] = targetState;
         await writeState(state);
+        if (attemptingWithoutAvailability && result?.Success === false) {
+          logger.warn(
+            `Hills Road rejected the early booking attempt for ${formatTarget(target)}`
+            + `${result.Message ? `: ${result.Message}` : "."} `
+            + "Waiting for the timetable to report availability.",
+          );
+          return { added: 0, waiting: true };
+        }
         throw new Error(result?.Message || "Hills Road did not confirm that the court was added.");
       }
 

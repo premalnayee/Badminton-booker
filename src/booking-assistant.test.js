@@ -5,6 +5,7 @@ const {
   buildBookingRequest,
   formatBookingDate,
   getAvailableRows,
+  getRowsForTarget,
   getNextLoginTime,
   getRequestedTargets,
   isTargetBookable,
@@ -139,6 +140,25 @@ test("availability selection includes only matching available courts", () => {
   );
 });
 
+test("target rows include zero-availability slots for an early booking attempt", () => {
+  const rows = [
+    { StartTime: "2026-10-22T18:00:00", SlotId: 10, AvailableSlots: 0 },
+    { StartTime: "2026-10-22T18:00:00", SlotId: 11, AvailableSlots: 2 },
+    { StartTime: "2026-10-22T19:00:00", SlotId: 12, AvailableSlots: 0 },
+  ];
+
+  assert.deepEqual(
+    getRowsForTarget(rows, { date: "2026-10-22", time: "18:00" })
+      .map((row) => row.SlotId),
+    [10, 11],
+  );
+  assert.deepEqual(
+    getAvailableRows(rows, { date: "2026-10-22", time: "18:00" })
+      .map((row) => row.SlotId),
+    [11],
+  );
+});
+
 test("booking requests retain site slot data and serialize nested locations", () => {
   const target = { date: "2026-10-22", time: "18:00" };
   const row = {
@@ -162,6 +182,29 @@ test("booking requests retain site slot data and serialize nested locations", ()
   assert.equal(request.SlotId, 492755);
   assert.equal(params.get("Locations[0][SlotId]"), "492755");
   assert.equal(params.get("ResourceLocationSelectionEnabled"), "false");
+});
+
+test("booking request can use a matching slot the timetable reports as unavailable", () => {
+  const target = { date: "2026-10-22", time: "18:00" };
+  const row = {
+    SlotId: 492755,
+    FacilityId: 1,
+    FacilityName: "Hills Road STC",
+    ActivityId: 41,
+    ActivityName: "Badminton",
+    AvailableSlots: 0,
+    StartTime: "2026-10-22T18:00:00",
+    ProductId: 512,
+    Duration: 60,
+    ResourceLocationSelectionEnabled: false,
+  };
+
+  const request = buildBookingRequest(target, [row], row);
+
+  assert.equal(request.SlotId, 492755);
+  assert.equal(request.AvailableSlots, 0);
+  assert.equal(request.Text, "0 Slots");
+  assert.deepEqual(request.Locations, [row]);
 });
 
 test("booking dates use the portal's English ordinal date format", () => {
